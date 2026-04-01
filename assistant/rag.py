@@ -19,6 +19,9 @@ class RAGResult:
     distance: float
 
 
+# RAG (Retrieval-Augmented Generation) — паттерн, при котором перед генерацией ответа
+# LLM получает релевантные фрагменты из базы знаний. Это позволяет модели отвечать
+# на основе актуальных данных, а не только обучающей выборки.
 class RAGService:
     def __init__(
         self,
@@ -34,7 +37,10 @@ class RAGService:
         self._http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(60.0, connect=5.0),
         )
+        # PersistentClient сохраняет данные на диск — переживает перезапуск приложения
         self._chroma_client = chromadb.PersistentClient(path=chroma_path)
+        # cosine — стандартная метрика семантического сходства текстов:
+        # 0 = идентичны, 1 = ничего общего
         self._collection = self._chroma_client.get_or_create_collection(
             name=collection_name,
             metadata={"hnsw:space": "cosine"},
@@ -43,6 +49,9 @@ class RAGService:
 
     async def load_documents(self, knowledge_dir: str | Path) -> int:
         knowledge_dir = Path(knowledge_dir)
+
+        # Кэширование через SHA-256 хэш содержимого всех .md файлов:
+        # если контент не изменился — пропускаем дорогую re-индексацию
         content_hash = self._compute_content_hash(knowledge_dir)
         hash_file = Path(self._chroma_path) / ".content_hash"
 
@@ -53,6 +62,7 @@ class RAGService:
                 self._logger.info("Контент не изменился, пропуск загрузки (%d чанков)", count)
                 return count
 
+        # Контент изменился — пересоздаём коллекцию с нуля
         self._chroma_client.delete_collection(self._collection_name)
         self._collection = self._chroma_client.get_or_create_collection(
             name=self._collection_name,
@@ -76,12 +86,15 @@ class RAGService:
                 source = chunk["source"]
                 heading = chunk["heading"]
 
+                # Контроль качества чанков: слишком короткие — неинформативны,
+                # слишком длинные — ухудшают точность поиска
                 char_len = len(text)
                 if char_len < 50:
                     self._logger.warning("Чанк слишком короткий (%d символов): %s > %s", char_len, source, heading)
                 elif char_len > 1500:
                     self._logger.warning("Чанк слишком длинный (%d символов): %s > %s", char_len, source, heading)
 
+                # Получаем числовое представление (embedding) текста через Ollama
                 embedding = await self._get_embedding(text)
                 chunk_id = self._generate_chunk_id(source, heading)
 
@@ -91,6 +104,8 @@ class RAGService:
                 all_metadatas.append({"source": source, "heading": heading})
 
         if all_ids:
+            # ChromaDB — синхронная библиотека, оборачиваем в to_thread,
+            # чтобы не блокировать event loop
             await asyncio.to_thread(
                 self._collection.add,
                 ids=all_ids,
@@ -99,6 +114,8 @@ class RAGService:
                 metadatas=all_metadatas,
             )
 
+        # Сохраняем хэш после успешной загрузки — при следующем запуске
+        # можно будет пропустить индексацию
         hash_file.parent.mkdir(parents=True, exist_ok=True)
         hash_file.write_text(content_hash, encoding="utf-8")
 
@@ -107,6 +124,7 @@ class RAGService:
         return count
 
     async def search(self, query: str, n_results: int = 3, distance_threshold: float = 0.6) -> list[RAGResult]:
+        # Превращаем текст запроса в embedding тем же способом, что и документы
         query_embedding = await self._get_embedding(query)
 
         results = await asyncio.to_thread(
@@ -121,6 +139,8 @@ class RAGService:
 
         for i, doc_id in enumerate(results["ids"][0]):
             distance = results["distances"][0][i]
+            # Порог расстояния отсекает нерелевантные результаты:
+            # cosine distance < 0.6 считается «достаточно похоже»
             if distance >= distance_threshold:
                 continue
             rag_results.append(
@@ -135,6 +155,7 @@ class RAGService:
         return rag_results
 
     async def force_reload(self, knowledge_dir: str | Path) -> int:
+        # Удаляем файл хэша, чтобы обойти кэширование в load_documents
         hash_file = Path(self._chroma_path) / ".content_hash"
         if hash_file.exists():
             hash_file.unlink()
@@ -153,11 +174,15 @@ class RAGService:
         from config import ENCODING
 
         text = file_path.read_text(encoding=ENCODING)
+        # Разбиваем по заголовкам ## (второй уровень) — каждый chunk = один раздел.
+        # Это сохраняет семантическую целостность: один раздел = одна тема.
         parts = re.split(r"^## ", text, flags=re.MULTILINE)
 
         chunks: list[dict] = []
         source = file_path.name
 
+        # parts[1:] — пропускаем текст до первого ## (обычно заголовок файла,
+        # без содержательного текста)
         for part in parts[1:]:
             lines = part.strip().split("\n", 1)
             heading = lines[0].strip()
@@ -206,6 +231,8 @@ class RAGService:
     def _compute_content_hash(self, knowledge_dir: Path) -> str:
         from config import ENCODING
 
+        # sorted() гарантирует детерминированный порядок файлов —
+        # хэш не изменится, если содержимое файлов осталось прежним
         hasher = hashlib.sha256()
         for md_file in sorted(knowledge_dir.glob("*.md")):
             content = md_file.read_text(encoding=ENCODING)

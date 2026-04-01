@@ -8,12 +8,15 @@ from assistant.session import SessionManager
 router = APIRouter(tags=["chat"])
 
 
+# response_model — FastAPI автоматически валидирует и сериализует ответ по этой модели.
+# Depends(get_orchestrator) — FastAPI сам вызовет функцию-зависимость и подставит результат.
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     body: ChatRequest,
     orchestrator: Orchestrator = Depends(get_orchestrator),
 ):
     """Отправить сообщение ассистенту"""
+    # Валидация на уровне API — очищаем пробелы до передачи в бизнес-логику
     if not body.message.strip():
         raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
 

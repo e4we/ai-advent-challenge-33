@@ -13,12 +13,15 @@ from config import ENCODING
 logger = logging.getLogger(__name__)
 
 
+# Менеджер сессий: хранит историю чата в JSON-файлах.
+# Каждая сессия — отдельный файл {session_id}.json в sessions_dir.
 class SessionManager:
     def __init__(self, sessions_dir: Path) -> None:
         self._sessions_dir = Path(sessions_dir)
         self._sessions_dir.mkdir(parents=True, exist_ok=True)
 
     async def create_session(self, user_id: str) -> str:
+        # .hex даёт строку без дефисов — удобнее для имён файлов
         session_id = uuid.uuid4().hex
         data = {
             "session_id": session_id,
@@ -26,6 +29,8 @@ class SessionManager:
             "created_at": datetime.now(UTC).isoformat(),
             "messages": [],
         }
+        # asyncio.to_thread — оборачиваем синхронный файловый I/O,
+        # чтобы не блокировать event loop asyncio
         await asyncio.to_thread(self._write_session, session_id, data)
         logger.info("Создана сессия %s для пользователя %s", session_id, user_id)
         return session_id
@@ -57,6 +62,9 @@ class SessionManager:
         with open(path, encoding=ENCODING) as f:
             return json.load(f)
 
+    # Паттерн атомарной записи: пишем во временный файл, затем
+    # os.replace атомарно подменяет целевой файл.
+    # Если процесс упадёт посередине — целевой файл останется целым.
     def _write_session(self, session_id: str, data: dict) -> None:
         path = self._sessions_dir / f"{session_id}.json"
         fd, tmp_path = tempfile.mkstemp(
@@ -67,10 +75,14 @@ class SessionManager:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace(tmp_path, path)
         except BaseException:
+            # BaseException (а не Exception) — чтобы удалить temp-файл
+            # даже при KeyboardInterrupt или SystemExit
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
             raise
 
+    # Весь цикл чтение → изменение → запись выполняется синхронно
+    # в одном потоке, чтобы избежать гонки данных
     def _sync_add_message(self, session_id: str, role: str, content: str) -> None:
         data = self._read_session(session_id)
         if data is None:

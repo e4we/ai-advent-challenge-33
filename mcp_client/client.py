@@ -15,16 +15,22 @@ class MCPError(Exception):
     pass
 
 
+# Клиент для взаимодействия с MCP-сервером через stdio (stdin/stdout).
+# MCP-сервер запускается как дочерний процесс, общение идёт по JSON-RPC.
 class MCPClient:
     def __init__(self, server_cmd: list[str], cwd: str | Path | None = None) -> None:
         self._server_cmd = server_cmd
         self._cwd = cwd
+        # AsyncExitStack управляет временем жизни нескольких async-ресурсов
+        # (stdio transport + session) и гарантирует их закрытие в обратном порядке
         self._exit_stack: AsyncExitStack | None = None
         self._session: ClientSession | None = None
 
     async def connect(self) -> None:
         self._exit_stack = AsyncExitStack()
         try:
+            # MCP-сервер запускается как отдельный процесс —
+            # добавляем корень проекта в PYTHONPATH, чтобы он мог импортировать модули
             env = os.environ.copy()
             if self._cwd:
                 pythonpath = str(self._cwd)
@@ -36,6 +42,8 @@ class MCPClient:
                 cwd=self._cwd,
                 env=env,
             )
+            # enter_async_context — эквивалент вложенных `async with`,
+            # но через стек: можно закрыть все ресурсы разом
             read, write = await self._exit_stack.enter_async_context(
                 stdio_client(params)
             )
@@ -57,15 +65,23 @@ class MCPClient:
         if self._session is None:
             raise MCPError("MCP клиент не подключён")
 
+        # Фильтруем None-значения: MCP-протокол не принимает null
+        # для опциональных аргументов
         filtered_args = {k: v for k, v in arguments.items() if v is not None}
         result = await self._session.call_tool(tool_name, filtered_args)
 
         if not result.content:
             raise MCPError("MCP server returned empty content")
+        # MCP возвращает ошибки внутри content (а не через HTTP-код),
+        # поэтому проверяем флаг isError
         if result.isError:
             raise MCPError(result.content[0].text)
 
         return result.content[0].text
+
+    # ── Типизированные обёртки над generic call_tool ──
+    # Каждая обёртка: вызов инструмента → парсинг JSON → обработка ошибок.
+    # Возвращают Python-объекты вместо сырого текста.
 
     async def get_user(self, user_id: str) -> dict | None:
         try:
@@ -103,6 +119,8 @@ class MCPClient:
             self._exit_stack = None
             self._session = None
 
+    # Async context manager: подключение при входе, отключение при выходе.
+    # Использование: `async with MCPClient(...) as mcp:`
     async def __aenter__(self) -> Self:
         await self.connect()
         return self

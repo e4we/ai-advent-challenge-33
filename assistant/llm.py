@@ -10,6 +10,9 @@ from assistant.prompt import ChatMessage
 logger = logging.getLogger(__name__)
 
 
+# ── Иерархия исключений Ollama ──
+# Кастомные исключения позволяют вызывающему коду различать типы ошибок
+# и реагировать по-разному (например, переподключение vs сообщение пользователю)
 class OllamaError(Exception):
     pass
 
@@ -39,12 +42,18 @@ class LLMService:
         self._model = model
         self._temperature = temperature
         self._num_ctx = num_ctx
+        # Семафор ограничивает количество параллельных запросов к LLM,
+        # чтобы не перегрузить GPU/Ollama (по умолчанию 1 — последовательная генерация)
         self._semaphore = asyncio.Semaphore(max_concurrent)
+        # Разные таймауты: connect короткий (быстро узнать что сервер недоступен),
+        # read длинный (генерация LLM может занимать десятки секунд)
         self._http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
         )
 
     async def generate(self, messages: list[ChatMessage]) -> str:
+        # Семафор работает как «пропускной пункт»: пока один запрос генерируется,
+        # остальные ждут освобождения
         async with self._semaphore:
             url = f"{self._ollama_base_url}/api/chat"
             payload = {
@@ -57,6 +66,8 @@ class LLMService:
                 },
             }
 
+            # monotonic() не зависит от системных часов —
+            # корректен для измерения интервалов, даже если время скорректируется
             start = time.monotonic()
 
             try:
@@ -95,6 +106,8 @@ class LLMService:
     async def close(self) -> None:
         await self._http_client.aclose()
 
+    # Паттерн async context manager: позволяет использовать `async with LLMService(...) as llm`,
+    # гарантируя закрытие HTTP-клиента при выходе из блока
     async def __aenter__(self) -> Self:
         return self
 

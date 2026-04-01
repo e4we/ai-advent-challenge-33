@@ -18,5 +18,8 @@ async def list_users(
     try:
         return await mcp.list_users()
     except Exception:
+        # Graceful degradation: MCP-сервер может быть недоступен,
+        # но это не должно ронять всё приложение — возвращаем 503.
+        # logger.exception (а не .error) — чтобы в лог попал полный traceback
         logger.exception("Failed to fetch users")
         raise HTTPException(status_code=503, detail="CRM недоступна")
