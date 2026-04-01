@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CloudPlan Support</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background: #f5f5f5;
+            color: #333;
+        }
+
+        main {
+            max-width: 800px;
+            margin: 0 auto;
+            height: 100vh;
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        header {
+            padding: 12px 16px;
+            background: #1a73e8;
+            color: white;
+            font-size: 1.1em;
+            font-weight: 600;
+            flex-shrink: 0;
+        }
+
+        /* Setup */
+        #setup {
+            padding: 40px 20px;
+            text-align: center;
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 12px;
+        }
+        #setup label { font-size: 1em; color: #555; }
+        #setup select {
+            width: 100%;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #ccc;
+            font-size: 1em;
+        }
+        #start-btn {
+            padding: 10px 24px;
+            background: #1a73e8;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 1em;
+        }
+
+        /* Chat */
+        #chat {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        #chat-header {
+            padding: 8px 16px;
+            background: white;
+            border-bottom: 1px solid #e0e0e0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-shrink: 0;
+        }
+        #switch-btn {
+            padding: 6px 12px;
+            background: none;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.85em;
+            color: #555;
+        }
+
+        #messages {
+            flex-grow: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .message {
+            max-width: 75%;
+            padding: 10px 14px;
+            border-radius: 12px;
+            line-height: 1.4;
+            word-wrap: break-word;
+        }
+        .message.user {
+            align-self: flex-end;
+            background: #1a73e8;
+            color: white;
+        }
+        .message.assistant {
+            align-self: flex-start;
+            background: white;
+            border: 1px solid #e0e0e0;
+        }
+
+        .sources {
+            font-size: 0.75em;
+            color: #888;
+            margin-top: 4px;
+            align-self: flex-start;
+        }
+
+        .loading-indicator {
+            align-self: flex-start;
+            background: white;
+            border: 1px solid #e0e0e0;
+            padding: 10px 14px;
+            border-radius: 12px;
+        }
+        .loading-timer {
+            font-size: 0.8em;
+            color: #888;
+        }
+
+        #chat-form {
+            padding: 12px 16px;
+            background: white;
+            border-top: 1px solid #e0e0e0;
+            display: flex;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+        #message-input {
+            flex-grow: 1;
+            padding: 10px 14px;
+            border: 1px solid #ccc;
+            border-radius: 20px;
+            font-size: 1em;
+            outline: none;
+        }
+        #chat-form button[type="submit"] {
+            padding: 10px 20px;
+            background: #1a73e8;
+            color: white;
+            border: none;
+            border-radius: 20px;
+            cursor: pointer;
+        }
+        #chat-form button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+
+        @media (max-width: 600px) {
+            .message { max-width: 85%; }
+            #chat-form { padding: 8px; }
+            #message-input { padding: 8px 12px; }
+            header { font-size: 1em; padding: 10px 12px; }
+        }
+    </style>
+</head>
+<body>
+    <header>CloudPlan Support</header>
+
+    <main>
+        <div id="setup">
+            <label for="user-select">Выберите пользователя:</label>
+            <select id="user-select" aria-label="Выбор пользователя"></select>
+            <button id="start-btn">Начать чат</button>
+        </div>
+
+        <div id="chat" hidden>
+            <div id="chat-header">
+                <span id="chat-user-info"></span>
+                <button id="switch-btn">Сменить пользователя</button>
+            </div>
+            <div id="messages" role="log" aria-live="polite"></div>
+            <form id="chat-form">
+                <input type="text" id="message-input"
+                       placeholder="Задайте вопрос..."
+                       autocomplete="off"
+                       aria-label="Сообщение">
+                <button type="submit" aria-label="Отправить">Отправить</button>
+            </form>
+        </div>
+    </main>
+
+    <script>
+        const state = {
+            userId: null,
+            sessionId: null,
+            users: [],
+            isLoading: false,
+            abortController: null,
+            loadingTimer: null,
+            loadingSeconds: 0,
+        };
+
+        function escapeHtml(text) {
+            const div = document.createElement("div");
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function formatReply(text) {
+            return escapeHtml(text).replace(/\n/g, "<br>");
+        }
+
+        function isScrolledToBottom(container) {
+            return container.scrollHeight - container.scrollTop - container.clientHeight < 50;
+        }
+
+        function scrollToBottom() {
+            const container = document.getElementById("messages");
+            container.scrollTop = container.scrollHeight;
+        }
+
+        async function init() {
+            try {
+                const resp = await fetch("/api/users");
+                if (!resp.ok) throw new Error();
+                state.users = await resp.json();
+                const select = document.getElementById("user-select");
+                state.users.forEach(user => {
+                    const opt = document.createElement("option");
+                    opt.value = user.id;
+                    opt.textContent = `${user.name} (${user.plan}) \u2014 ${user.email}`;
+                    select.appendChild(opt);
+                });
+            } catch {
+                document.getElementById("setup").innerHTML +=
+                    '<p style="color:red">Не удалось загрузить пользователей. Проверьте что сервер запущен.</p>';
+            }
+        }
+
+        function startChat() {
+            const select = document.getElementById("user-select");
+            state.userId = select.value;
+            state.sessionId = null;
+            const user = state.users.find(u => u.id === state.userId);
+
+            document.getElementById("setup").hidden = true;
+            document.getElementById("chat").hidden = false;
+            document.getElementById("chat-user-info").textContent =
+                `${user.name} (${user.plan})`;
+            document.getElementById("messages").innerHTML = "";
+
+            addMessage("assistant", `Здравствуйте, ${user.name}! Чем могу помочь?`);
+            document.getElementById("message-input").focus();
+        }
+
+        function switchUser() {
+            if (state.abortController) {
+                state.abortController.abort();
+            }
+            setLoading(false);
+
+            state.userId = null;
+            state.sessionId = null;
+
+            document.getElementById("chat").hidden = true;
+            document.getElementById("setup").hidden = false;
+        }
+
+        async function sendMessage() {
+            if (state.isLoading) return;
+
+            const input = document.getElementById("message-input");
+            const text = input.value.trim();
+            if (!text) return;
+
+            input.value = "";
+            addMessage("user", text);
+            setLoading(true);
+
+            state.abortController = new AbortController();
+
+            try {
+                const resp = await fetch("/api/chat", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        user_id: state.userId,
+                        session_id: state.sessionId,
+                        message: text,
+                    }),
+                    signal: state.abortController.signal,
+                });
+
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+
+                state.sessionId = data.session_id;
+                addMessage("assistant", data.reply, data.sources);
+            } catch (err) {
+                if (err.name === "AbortError") return;
+                addMessage("assistant", "Произошла ошибка. Попробуйте ещё раз.");
+            } finally {
+                setLoading(false);
+                state.abortController = null;
+                input.focus();
+            }
+        }
+
+        function setLoading(loading) {
+            state.isLoading = loading;
+            const input = document.getElementById("message-input");
+            const btn = document.querySelector("#chat-form button[type='submit']");
+
+            input.disabled = loading;
+            btn.disabled = loading;
+
+            if (loading) {
+                state.loadingSeconds = 0;
+                const el = document.createElement("div");
+                el.className = "message assistant loading-indicator";
+                el.id = "loading-bubble";
+                el.setAttribute("role", "status");
+                el.innerHTML = 'Генерация ответа... <span class="loading-timer">0с</span>';
+                document.getElementById("messages").appendChild(el);
+                scrollToBottom();
+
+                state.loadingTimer = setInterval(() => {
+                    state.loadingSeconds++;
+                    const timer = document.querySelector(".loading-timer");
+                    if (timer) timer.textContent = state.loadingSeconds + "с";
+                }, 1000);
+            } else {
+                clearInterval(state.loadingTimer);
+                const bubble = document.getElementById("loading-bubble");
+                if (bubble) bubble.remove();
+            }
+        }
+
+        function addMessage(role, text, sources) {
+            const container = document.getElementById("messages");
+            const wasAtBottom = isScrolledToBottom(container);
+
+            const el = document.createElement("div");
+            el.className = `message ${role}`;
+            el.innerHTML = formatReply(text);
+            container.appendChild(el);
+
+            if (role === "assistant" && sources && sources.length > 0) {
+                const srcEl = document.createElement("div");
+                srcEl.className = "sources";
+                srcEl.textContent = "Источники: " + sources.join(", ");
+                container.appendChild(srcEl);
+            }
+
+            if (wasAtBottom) scrollToBottom();
+        }
+
+        document.addEventListener("DOMContentLoaded", init);
+        document.getElementById("start-btn").addEventListener("click", startChat);
+        document.getElementById("switch-btn").addEventListener("click", switchUser);
+        document.getElementById("chat-form").addEventListener("submit", (e) => {
+            e.preventDefault();
+            sendMessage();
+        });
+    </script>
+</body>
+</html>
