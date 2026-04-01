@@ -11,3 +11,16 @@ class ChatResponse(BaseModel):
     session_id: str
     reply: str
     sources: list[str]
+
+
+class SessionMessage(BaseModel):
+    role: str
+    content: str
+    timestamp: str
+
+
+class SessionHistory(BaseModel):
+    session_id: str
+    user_id: str
+    created_at: str
+    messages: list[SessionMessage]
