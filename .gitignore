@@ -49,3 +49,7 @@ htmlcov/
 # mypy / ruff
 .mypy_cache/
 .ruff_cache/
+
+# Sessions (runtime data)
+sessions/*
+!sessions/.gitkeep
